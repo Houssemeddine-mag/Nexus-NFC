@@ -1,0 +1,110 @@
+"""
+My Cards library: save snapshots of cards YOU read in your lab (tag facts + memory image +
+your notes), compare snapshots, and export a friendly HTML report.
+Stored as one JSON file next to the app (card_library.json). Memory images of your own
+tags are lab data — treat the library file like any other lab notebook: keep it with the job.
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import os
+import time
+from typing import Any
+
+from .knowledge import explain_tag
+
+DEFAULT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "card_library.json")
+
+
+class CardLibrary:
+    def __init__(self, path: str = DEFAULT_PATH):
+        self.path = path
+        self.cards: list[dict[str, Any]] = []
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    self.cards = json.load(fh)
+            except Exception:
+                self.cards = []
+
+    def _save(self) -> None:
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(self.cards, fh, indent=2)
+
+    def add(self, name: str, tag_info: dict, memory: bytes | None, notes: str = "") -> dict:
+        mem_hex = memory.hex().upper() if memory else ""
+        snap = {
+            "id": hashlib.sha256(f"{name}|{time.time()}|{mem_hex[:32]}".encode()).hexdigest()[:12],
+            "name": name or (tag_info.get("model_guess") or "Unnamed card"),
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "tag": {k: tag_info.get(k) for k in
+                    ("uid", "family", "model_guess", "standard", "sak", "atqa", "ats",
+                     "memory_bytes", "unit_bytes", "android_techs", "writable_state")},
+            "memory_hex": mem_hex,
+            "memory_sha256": hashlib.sha256(memory).hexdigest() if memory else "",
+            "notes": notes,
+        }
+        self.cards.append(snap)
+        self._save()
+        return snap
+
+    def delete(self, card_id: str) -> bool:
+        before = len(self.cards)
+        self.cards = [c for c in self.cards if c["id"] != card_id]
+        if len(self.cards) != before:
+            self._save()
+            return True
+        return False
+
+    def get(self, card_id: str) -> dict | None:
+        return next((c for c in self.cards if c["id"] == card_id), None)
+
+    def diff(self, a: dict, b: dict) -> list[str]:
+        """Human-readable differences between two snapshots of (presumably) the same/different tags."""
+        out: list[str] = []
+        ta, tb = a.get("tag", {}), b.get("tag", {})
+        if ta.get("uid") != tb.get("uid"):
+            out.append(f"Different cards: UID {ta.get('uid')} → {tb.get('uid')}.")
+        if ta.get("family") != tb.get("family"):
+            out.append(f"Card type changed: {ta.get('family')} → {tb.get('family')}.")
+        ma = bytes.fromhex(a.get("memory_hex", "") or "")
+        mb = bytes.fromhex(b.get("memory_hex", "") or "")
+        if ma and mb:
+            if len(ma) != len(mb):
+                out.append(f"Memory size differs: {len(ma)} vs {len(mb)} bytes.")
+            changed = [i for i in range(min(len(ma), len(mb))) if ma[i] != mb[i]]
+            if changed:
+                out.append(f"Memory content differs in {len(changed)} byte(s); first changes at offsets "
+                           f"{changed[:10]} (0x{changed[0]:02X}…).")
+            else:
+                out.append("Memory content is identical.")
+        ea = explain_tag(ta, ma)["writable"]["title"]
+        eb = explain_tag(tb, mb)["writable"]["title"]
+        if ea != eb:
+            out.append(f"Write state changed: {ea} → {eb}.")
+        return out or ["No differences detected."]
+
+    def html_report(self, snap: dict) -> str:
+        memory = bytes.fromhex(snap.get("memory_hex", "") or "")
+        tag = snap.get("tag", {})
+        expl = explain_tag(tag, memory if memory else None)
+        def esc(s): return html.escape(str(s))
+        rows = "".join(f"<tr><th>{esc(k)}</th><td>{esc(v if v is not None else '—')}</td></tr>"
+                       for k, v in tag.items() if k != "writable_state")
+        return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<title>NFC card report — {esc(snap.get('name'))}</title><style>
+body{{font-family:Segoe UI,Arial,sans-serif;margin:40px;color:#0f172a;max-width:900px}}
+h1{{color:#0369a1}} th{{text-align:left;background:#e0f2fe;padding:6px 10px;width:200px}}
+td{{padding:6px 10px;border-bottom:1px solid #e2e8f0}} pre{{background:#f1f5f9;padding:16px;white-space:pre-wrap;border-radius:8px}}
+.small{{color:#64748b;font-size:88%}}</style></head><body>
+<h1>📇 {esc(snap.get('name'))}</h1>
+<p class="small">Saved {esc(snap.get('saved_at'))} • Library ID {esc(snap.get('id'))} •
+Memory SHA-256 {esc((snap.get('memory_sha256') or '')[:16])}…</p>
+<table>{rows}</table>
+<h2>Plain-language explanation</h2><pre>{esc(expl['text'])}</pre>
+<h2>Your notes</h2><p>{esc(snap.get('notes') or '(none)')}</p>
+<p class="small">Generated by NFC Nexus Lab from a card read in an authorized lab session.
+UIDs and content describe the physical tag read at save time.</p>
+</body></html>"""

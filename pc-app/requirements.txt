@@ -1,0 +1,9 @@
+# Core GUI + simulator run on the Python standard library alone.
+# These unlock live transports / AES operations:
+pyserial>=3.5          # Bluetooth SPP + USB-serial COM ports (Windows)
+bleak>=0.22            # Bluetooth LE GATT transport
+cryptography>=42       # AES-CMAC for Security Lab (keys you hold)
+pycryptodome>=3.20     # DES/AES ops for the vendored upstream virtualsmartcard SAM/crypto (GPLv3 component)
+# Roadmap (not required for v0.1):
+# pyscard>=2.0         # PC/SC readers: ACR122U etc. behind the same JSON protocol
+# pyinstaller           # only needed to build the .exe (see build_windows.bat)
